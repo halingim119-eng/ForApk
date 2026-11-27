@@ -14,6 +14,7 @@ import android.widget.TextView;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 final class AdOverlay {
     interface Action {
@@ -34,7 +35,11 @@ final class AdOverlay {
 
     private boolean shown;
     private boolean expanded;
-    private Boolean previousReady;
+    private String closeLabel;
+    private String screenStatus = "";
+    private Set<String> available = Collections.emptySet();
+    private Set<String> listedAvailable = Collections.emptySet();
+    private String listedStatus;
     private String listed;
     private List<AdStore.Record> records = Collections.emptyList();
 
@@ -60,7 +65,7 @@ final class AdOverlay {
         bar.setElevation(dp(3));
         bar.setBackground(Ui.shape(context, Ui.GREEN, 24));
         bar.setPadding(dp(3), dp(3), dp(3), dp(3));
-        root.addView(bar);
+        root.addView(bar, new LinearLayout.LayoutParams(-2, -2));
 
         closeButton = Ui.button(context, "×", Ui.WHITE, Ui.GREEN, () -> close.run(null));
         closeButton.setTextSize(24);
@@ -119,13 +124,19 @@ final class AdOverlay {
         listButton.setContentDescription("닫기 동작 목록 열기");
     }
 
-    void update(boolean ready, List<AdStore.Record> updated) {
+    void update(boolean adVisible, Set<String> available, List<AdStore.Record> updated) {
         records = updated;
-        if (previousReady == null || ready != previousReady) {
-            previousReady = ready;
+        this.available = available;
+        boolean ready = !available.isEmpty();
+        screenStatus = ready ? "현재 광고를 닫을 수 있어요"
+                : adVisible ? "광고 감지 · 닫기 버튼 대기" : "현재 실행할 수 있는 동작이 없어요";
+        String label = ready ? "×" : adVisible ? "…" : "×";
+        if (!label.equals(closeLabel) || !screenStatus.contentEquals(closeButton.getContentDescription())) {
+            closeLabel = label;
+            closeButton.setText(label);
             closeButton.setTextColor(ready ? Ui.INK : Ui.WHITE);
             closeButton.setBackground(Ui.ripple(context, ready ? Ui.MINT : Ui.GREEN, 24));
-            closeButton.setContentDescription(ready ? "감지한 광고 닫기" : "현재 광고 닫기");
+            closeButton.setContentDescription(screenStatus);
         }
         if (expanded) renderList();
     }
@@ -139,12 +150,18 @@ final class AdOverlay {
 
     private void renderList() {
         String current = store.prefs.getString(AdStore.RECORDS, "[]");
-        if (current.equals(listed)) return;
+        if (current.equals(listed) && screenStatus.equals(listedStatus)
+                && available.equals(listedAvailable)) return;
         listed = current;
+        listedStatus = screenStatus;
+        listedAvailable = available;
         list.removeAllViews();
         TextView title = Ui.text(context, "닫기 동작", 14, Ui.GREEN, true);
         title.setPadding(dp(8), dp(4), dp(8), dp(5));
         list.addView(title);
+        TextView status = Ui.text(context, screenStatus, 12, Ui.GRAY, false);
+        status.setPadding(dp(8), 0, dp(8), dp(5));
+        list.addView(status);
         if (records.isEmpty()) {
             TextView empty = Ui.text(context, "감지한 동작이 없어요", 13, Ui.GRAY, false);
             empty.setPadding(dp(8), dp(12), dp(8), dp(8));
@@ -154,7 +171,11 @@ final class AdOverlay {
             LinearLayout row = new LinearLayout(context);
             row.setGravity(Gravity.CENTER_VERTICAL);
             String label = Ui.appName(context, record.app) + " · " + record.name();
-            TextView play = Ui.button(context, label, Ui.INK, Ui.WHITE, () -> close.run(record.key));
+            boolean canRun = available.contains(record.key);
+            TextView play = Ui.button(context, label, canRun ? Ui.INK : Ui.GRAY, Ui.WHITE,
+                    () -> close.run(record.key));
+            play.setEnabled(canRun);
+            play.setContentDescription(canRun ? label : label + " · 이전 기록");
             play.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             play.setTextSize(13);
             play.setMaxLines(2);

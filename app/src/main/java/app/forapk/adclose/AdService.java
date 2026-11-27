@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -101,7 +102,7 @@ public final class AdService extends AccessibilityService {
         scanQueued = false;
         pending = null;
         clearSeen();
-        if (overlay != null) overlay.update(false, store.records());
+        if (overlay != null) overlay.update(false, Collections.emptySet(), store.records());
     }
 
     @Override
@@ -161,7 +162,7 @@ public final class AdService extends AccessibilityService {
                         enqueue(pending.verifyAt - now);
                     }
                 }
-                updateOverlay(false, locked);
+                updateOverlay(false, Collections.emptySet(), locked);
                 return;
             }
             if (seenWindow != result.window || !seenApp.equals(result.app)) {
@@ -177,7 +178,7 @@ public final class AdService extends AccessibilityService {
             }
             attempted.retainAll(visible);
             if (pending != null && now >= pending.verifyAt) {
-                if (pending.app.equals(result.app) && !visible.contains(pending.key)) {
+                if (pending.app.equals(result.app) && !result.adVisible && !visible.contains(pending.key)) {
                     store.confirm(pending.key);
                 }
                 pending = null;
@@ -185,16 +186,16 @@ public final class AdService extends AccessibilityService {
             for (int i = 0; i < Math.min(5, result.candidates.size()); i++) {
                 store.discover(result.app, result.candidates.get(i));
             }
-            updateOverlay(!result.candidates.isEmpty(), false);
+            updateOverlay(result.adVisible, visible, false);
             if (pending != null) enqueue(Math.max(1, pending.verifyAt - now));
             tryAutomatic(result, now);
         }
     }
 
-    private void updateOverlay(boolean ready, boolean locked) {
+    private void updateOverlay(boolean adVisible, Set<String> available, boolean locked) {
         if (store.enabled(AdStore.OVERLAY) && !locked) {
             overlay.show();
-            overlay.update(ready, store.records());
+            overlay.update(adVisible, available, store.records());
         } else {
             overlay.hide();
         }
@@ -228,7 +229,12 @@ public final class AdService extends AccessibilityService {
         try (AdDetector.Analysis result = scanForeground()) {
             AdDetector.Candidate candidate = result == null ? null : choose(result, requested, false);
             if (candidate == null) {
-                feedback(requested == null ? "현재 화면에 닫을 광고가 없어요" : "현재 화면과 일치하는 동작이 없어요");
+                if (result != null && result.adVisible && result.candidates.isEmpty()) {
+                    feedback("광고는 감지했어요. 닫기 버튼이 나타나면 다시 눌러주세요.");
+                } else {
+                    feedback(requested == null ? "닫을 수 있는 광고가 감지되지 않았어요"
+                            : "현재 화면에서 실행할 수 없는 동작이에요");
+                }
             } else if (!perform(result, candidate)) {
                 feedback("닫기 동작을 실행할 수 없어요");
             }

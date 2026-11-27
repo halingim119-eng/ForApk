@@ -29,7 +29,7 @@ final class AdDetector {
             "^(ad|ads|advertisement|sponsored|promoted|광고|스폰서|广告|廣告|広告)([ .·:：].{0,42})?$");
     private static final Pattern CTA = Pattern.compile(
             "^(install|install now|download|download now|learn more|shop now|open app|"
-                    + "설치|다운로드|자세히 알아보기|자세히 보기|앱 열기)$");
+                    + "설치(하기)?|다운로드(하기)?|자세히 알아보기|자세히 보기|앱 열기)$");
     private static final Pattern WAIT = Pattern.compile(
             "((skip|close|reward|건너뛰기|닫기|보상).{0,16}(in\\s+\\d|\\d\\s*(s(ec)?\\b|초)))"
                     + "|(\\d{1,3}\\s*(초 후|seconds? left))");
@@ -37,12 +37,17 @@ final class AdDetector {
             "rewarded|watch.{0,16}(reward|earn)|lose.{0,12}reward|"
                     + "보상형|시청.{0,18}보상|보상.{0,18}(시청|받을|포기)");
     private static final Pattern CLOSE_ID = Pattern.compile(
-            "(^|_)(close|dismiss|skip_ad|ad_skip|skip_button|endcard_close)(_|$)");
+            "(^|_)(close|dismiss|endcard_close)(_|$)");
     private static final Pattern EXPLICIT = Pattern.compile(
             "^(close (this )?(ad|advertisement)|dismiss (this )?ad|skip (this )?ad|"
                     + "광고 닫기|광고 건너뛰기|広告を閉じる|关闭广告|關閉廣告)$");
     private static final Pattern GENERIC = Pattern.compile(
-            "^(close|dismiss|skip|닫기|건너뛰기|閉じる|关闭|關閉)$");
+            "^(close|dismiss|닫기|閉じる|关闭|關閉)$");
+    private static final Pattern ADVANCE = Pattern.compile(
+            "(^|.* )(skip to|go to|continue to) (the )?(playable|end card|endcard|next ad|video).*"
+                    + "|(플레이어블|미니게임|다음 광고).{0,16}(이동|건너뛰기|넘어가기).*");
+    private static final Pattern ADVANCE_ID = Pattern.compile(
+            "(^|_)(skip_to_playable|skip_to_end_card|skip_to_endcard|playable_skip|playable_cta)(_|$)");
     private static final Pattern SYMBOL = Pattern.compile("^[x×✕✖✗☓╳]$");
 
     static final class Candidate {
@@ -65,6 +70,7 @@ final class AdDetector {
         final int window;
         final String app;
         final List<Candidate> candidates = new ArrayList<>();
+        boolean adVisible;
         private final List<Node> nodes = new ArrayList<>();
 
         Analysis(int window, String app) {
@@ -90,6 +96,9 @@ final class AdDetector {
         final String text;
         final String description;
         final int depth;
+        final int action;
+        boolean advancesAd;
+        boolean installAction;
 
         Node(AccessibilityNodeInfo node, Node parent) {
             this.node = node;
@@ -102,6 +111,9 @@ final class AdDetector {
             text = readsLabel ? normalizeLabel(node.getText()) : "";
             description = readsLabel ? normalizeLabel(node.getContentDescription()) : "";
             depth = parent == null ? 0 : parent.depth + 1;
+            action = action(node);
+            advancesAd = matches(ADVANCE) || ADVANCE_ID.matcher(resource).find();
+            installAction = matches(CTA);
         }
 
         boolean matches(Pattern pattern) {
@@ -119,6 +131,7 @@ final class AdDetector {
         List<Node> disclosures = new ArrayList<>();
         List<Node> callsToAction = new ArrayList<>();
         boolean knownAdWindow = AD_SDK.matcher(normalize(windowClass)).find();
+        boolean playableStage = false;
         boolean waiting = false;
         boolean reward = false;
         for (Node entry : result.nodes) {
@@ -131,12 +144,28 @@ final class AdDetector {
             }
             if (entry.matches(DISCLOSURE)) disclosures.add(entry);
             if (entry.matches(CTA)) callsToAction.add(entry);
+            playableStage |= entry.advancesAd;
+            if (entry.action == 0 && (entry.advancesAd || entry.installAction)) {
+                for (Node parent = entry.parent; parent != null; parent = parent.parent) {
+                    if (parent.action == 0) continue;
+                    if (parent.action == CLICK) {
+                        parent.advancesAd |= entry.advancesAd;
+                        parent.installAction |= entry.installAction;
+                    }
+                    break;
+                }
+            }
             waiting |= WAIT.matcher(entry.text).find() || WAIT.matcher(entry.description).find();
             reward |= REWARD.matcher(entry.resource).find() || REWARD.matcher(entry.text).find()
                     || REWARD.matcher(entry.description).find();
         }
 
+        boolean playableAd = playableStage && !callsToAction.isEmpty();
+        result.adVisible = knownAdWindow || !panels.isEmpty() || playableAd
+                || (!disclosures.isEmpty() && !callsToAction.isEmpty());
+
         for (Node entry : result.nodes) {
+            if (entry.advancesAd || entry.installAction) continue;
             if (!entry.node.isVisibleToUser() || !entry.node.isEnabled()
                     || entry.node.isEditable() || entry.bounds.isEmpty()) continue;
             Node panel = containingPanel(entry, panels);
@@ -149,16 +178,15 @@ final class AdDetector {
             boolean supported = panel != null || knownAdWindow;
             boolean disclosure = closeTo(entry, disclosures);
             boolean labeledPanel = disclosure && closeTo(entry, callsToAction);
-            int action = action(entry.node);
+            int action = entry.action;
             boolean independentSignals = adButton && corner && (disclosure || closeResource);
-            if (action == 0 || (!supported && !labeledPanel && !independentSignals)) continue;
+            if (action == 0 || (!supported && !labeledPanel && !independentSignals && !(playableAd && corner))) continue;
 
             boolean dismiss = action == DISMISS && (supported || adButton || labeledPanel);
             boolean regularClose = named && (supported || (labeledPanel && corner))
                     && (corner || entry.bounds.height() <= 60 * density);
-            boolean iconClose = symbol && corner && (supported || labeledPanel);
+            boolean iconClose = symbol && corner && (supported || labeledPanel || playableAd);
             if (!adButton && !dismiss && !regularClose && !iconClose) continue;
-            if (entry.matches(CTA)) continue;
             int score = (knownAdWindow ? 30 : 0) + (panel != null ? 28 : 0);
             score += labeledPanel ? 18 : 0;
             score += adButton ? 36 : 0;
@@ -171,6 +199,7 @@ final class AdDetector {
             result.candidates.add(new Candidate(entry.node, action, identity(result.app, entry, action),
                     automatic, score));
         }
+        result.adVisible |= !result.candidates.isEmpty();
         result.candidates.sort(Comparator.comparingInt((Candidate item) -> item.score).reversed());
         return result;
     }
