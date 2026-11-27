@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">광고 닫기</string>
+    <string name="service_description">광고 화면과 닫기 동작을 찾기 위해 현재 화면의 접근성 정보를 확인합니다. 즐겨찾기와 설정은 이 기기에만 저장됩니다.</string>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#235A48</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">#F3F5EF</item>
+        <item name="android:navigationBarColor">#F3F5EF</item>
+        <item name="android:statusBarColor">#F3F5EF</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

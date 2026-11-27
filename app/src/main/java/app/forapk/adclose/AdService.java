@@ -1,0 +1,331 @@
+package app.forapk.adclose;
+
+import android.accessibilityservice.AccessibilityService;
+import android.app.KeyguardManager;
+import android.content.SharedPreferences;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.SparseArray;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public final class AdService extends AccessibilityService {
+    private static final long SCAN_DELAY = 160;
+    private static final long STABLE_DELAY = 360;
+    private static final long AUTO_INTERVAL = 1600;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final AdDetector detector = new AdDetector();
+    private final SparseArray<String> windowClasses = new SparseArray<>();
+    private final Set<String> attempted = new HashSet<>();
+    private final List<Seen> seen = new ArrayList<>();
+    private final Runnable scanTask = () -> {
+        scanQueued = false;
+        refresh();
+    };
+    private final SharedPreferences.OnSharedPreferenceChangeListener options = this::onOption;
+    private AdStore store;
+    private AdOverlay overlay;
+    private KeyguardManager keyguard;
+    private int seenWindow = -1;
+    private String seenApp = "";
+    private String stableKey = "";
+    private long stableSince;
+    private long nextAutomatic;
+    private Pending pending;
+    private boolean scanQueued;
+
+    private static final class Seen {
+        final String key;
+        final String id;
+        final Rect bounds = new Rect();
+
+        Seen(AdDetector.Candidate candidate) {
+            key = candidate.key;
+            id = candidate.node.getViewIdResourceName();
+            candidate.node.getBoundsInScreen(bounds);
+        }
+    }
+
+    private static final class Pending {
+        final String key;
+        final String app;
+        final long verifyAt;
+
+        Pending(String key, String app, long verifyAt) {
+            this.key = key;
+            this.app = app;
+            this.verifyAt = verifyAt;
+        }
+    }
+
+    @Override
+    public void onServiceConnected() {
+        store = new AdStore(this);
+        keyguard = getSystemService(KeyguardManager.class);
+        overlay = new AdOverlay(this, store, this::closeManually, this::toggleFavorite);
+        store.set(AdStore.SERVICE, true);
+        store.prefs.registerOnSharedPreferenceChangeListener(options);
+        enqueue(0);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (store == null) return;
+        int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null
+                && event.getWindowId() >= 0) {
+            windowClasses.put(event.getWindowId(), event.getClassName().toString());
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            keepCurrentWindows();
+        }
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            observeNativeClick(event);
+        }
+        enqueue(SCAN_DELAY);
+    }
+
+    @Override
+    public void onInterrupt() {
+        handler.removeCallbacks(scanTask);
+        scanQueued = false;
+        pending = null;
+        clearSeen();
+        if (overlay != null) overlay.update(false, store.records());
+    }
+
+    @Override
+    public void onDestroy() {
+        onInterrupt();
+        if (store != null) {
+            store.prefs.unregisterOnSharedPreferenceChangeListener(options);
+            store.set(AdStore.SERVICE, false);
+        }
+        if (overlay != null) overlay.hide();
+        super.onDestroy();
+    }
+
+    private void keepCurrentWindows() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        Set<Integer> ids = new HashSet<>();
+        for (AccessibilityWindowInfo window : windows) {
+            ids.add(window.getId());
+            window.recycle();
+        }
+        if (ids.isEmpty()) return;
+        for (int i = windowClasses.size() - 1; i >= 0; i--) {
+            if (!ids.contains(windowClasses.keyAt(i))) windowClasses.removeAt(i);
+        }
+    }
+
+    private void onOption(SharedPreferences preferences, String key) {
+        if (AdStore.OVERLAY.equals(key) || AdStore.AUTO.equals(key)) enqueue(0);
+    }
+
+    private void toggleFavorite(String key) {
+        store.toggleFavorite(key);
+        enqueue(0);
+    }
+
+    private void enqueue(long delay) {
+        if (delay == 0) {
+            handler.removeCallbacks(scanTask);
+            scanQueued = false;
+        }
+        if (!scanQueued) {
+            scanQueued = true;
+            handler.postDelayed(scanTask, delay);
+        }
+    }
+
+    private void refresh() {
+        long now = SystemClock.uptimeMillis();
+        boolean locked = keyguard != null && keyguard.isKeyguardLocked();
+        try (AdDetector.Analysis result = locked ? null : scanForeground()) {
+            if (result == null) {
+                clearSeen();
+                if (pending != null) {
+                    if (now >= pending.verifyAt) {
+                        pending = null;
+                    } else {
+                        enqueue(pending.verifyAt - now);
+                    }
+                }
+                updateOverlay(false, locked);
+                return;
+            }
+            if (seenWindow != result.window || !seenApp.equals(result.app)) {
+                clearSeen();
+                seenWindow = result.window;
+                seenApp = result.app;
+            }
+            seen.clear();
+            Set<String> visible = new HashSet<>();
+            for (AdDetector.Candidate candidate : result.candidates) {
+                seen.add(new Seen(candidate));
+                visible.add(candidate.key);
+            }
+            attempted.retainAll(visible);
+            if (pending != null && now >= pending.verifyAt) {
+                if (pending.app.equals(result.app) && !visible.contains(pending.key)) {
+                    store.confirm(pending.key);
+                }
+                pending = null;
+            }
+            for (int i = 0; i < Math.min(5, result.candidates.size()); i++) {
+                store.discover(result.app, result.candidates.get(i));
+            }
+            updateOverlay(!result.candidates.isEmpty(), false);
+            if (pending != null) enqueue(Math.max(1, pending.verifyAt - now));
+            tryAutomatic(result, now);
+        }
+    }
+
+    private void updateOverlay(boolean ready, boolean locked) {
+        if (store.enabled(AdStore.OVERLAY) && !locked) {
+            overlay.show();
+            overlay.update(ready, store.records());
+        } else {
+            overlay.hide();
+        }
+    }
+
+    private void tryAutomatic(AdDetector.Analysis result, long now) {
+        if (!store.enabled(AdStore.AUTO) || pending != null) {
+            stableKey = "";
+            return;
+        }
+        AdDetector.Candidate candidate = choose(result, null, true);
+        if (candidate == null || attempted.contains(candidate.key)) {
+            stableKey = "";
+            return;
+        }
+        if (!candidate.key.equals(stableKey)) {
+            stableKey = candidate.key;
+            stableSince = now;
+        }
+        long legalAt = Math.max(stableSince + STABLE_DELAY, nextAutomatic);
+        if (now < legalAt) {
+            enqueue(legalAt - now);
+            return;
+        }
+        perform(result, candidate);
+    }
+
+    private void closeManually(String requested) {
+        if (keyguard != null && keyguard.isKeyguardLocked()) return;
+        if (pending != null) return;
+        try (AdDetector.Analysis result = scanForeground()) {
+            AdDetector.Candidate candidate = result == null ? null : choose(result, requested, false);
+            if (candidate == null) {
+                feedback(requested == null ? "현재 화면에 닫을 광고가 없어요" : "현재 화면과 일치하는 동작이 없어요");
+            } else if (!perform(result, candidate)) {
+                feedback("닫기 동작을 실행할 수 없어요");
+            }
+        }
+    }
+
+    private AdDetector.Candidate choose(AdDetector.Analysis result, String requested, boolean auto) {
+        List<AdStore.Record> records = store.records();
+        Set<String> favorites = new HashSet<>();
+        for (AdStore.Record record : records) {
+            if (record.favorite) favorites.add(record.key);
+        }
+        AdDetector.Candidate first = null;
+        for (AdDetector.Candidate candidate : result.candidates) {
+            if (auto && !candidate.automatic) continue;
+            if (requested != null && !requested.equals(candidate.key)) continue;
+            if (favorites.contains(candidate.key)) return candidate;
+            if (first == null) first = candidate;
+        }
+        return first;
+    }
+
+    private boolean perform(AdDetector.Analysis result, AdDetector.Candidate candidate) {
+        attempted.add(candidate.key);
+        if (!candidate.node.refresh() || !candidate.node.isVisibleToUser()
+                || !candidate.node.isEnabled() || !candidate.node.performAction(candidate.action)) return false;
+        store.discover(result.app, candidate);
+        beginVerification(candidate.key, result.app);
+        return true;
+    }
+
+    private void observeNativeClick(AccessibilityEvent event) {
+        if (pending != null || seenWindow != event.getWindowId() || event.getPackageName() == null
+                || !seenApp.contentEquals(event.getPackageName())) return;
+        AccessibilityNodeInfo target = event.getSource();
+        if (target == null) return;
+        try {
+            Rect area = new Rect();
+            target.getBoundsInScreen(area);
+            String id = target.getViewIdResourceName();
+            for (Seen candidate : seen) {
+                boolean same = candidate.bounds.equals(area)
+                        && (candidate.id == null ? id == null : candidate.id.equals(id));
+                if (same) {
+                    attempted.add(candidate.key);
+                    beginVerification(candidate.key, seenApp);
+                    return;
+                }
+            }
+        } finally {
+            target.recycle();
+        }
+    }
+
+    private void beginVerification(String key, String app) {
+        long now = SystemClock.uptimeMillis();
+        pending = new Pending(key, app, now + 520);
+        nextAutomatic = now + AUTO_INTERVAL;
+        enqueue(SCAN_DELAY);
+    }
+
+    private void clearSeen() {
+        seen.clear();
+        attempted.clear();
+        seenApp = "";
+        seenWindow = -1;
+        stableKey = "";
+    }
+
+    private AdDetector.Analysis scanForeground() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        try {
+            AccessibilityWindowInfo chosen = null;
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                        || (!window.isActive() && !window.isFocused())) continue;
+                if (chosen == null || window.getLayer() > chosen.getLayer()) chosen = window;
+            }
+            if (chosen == null) return null;
+            AccessibilityNodeInfo root = chosen.getRoot();
+            if (root == null) return null;
+            String app = root.getPackageName() == null ? "" : root.getPackageName().toString();
+            if (app.isEmpty() || app.equals("com.android.settings") || app.equals("com.android.systemui")
+                    || app.endsWith(".permissioncontroller") || app.endsWith(".packageinstaller")) {
+                root.recycle();
+                return null;
+            }
+            Rect bounds = new Rect();
+            chosen.getBoundsInScreen(bounds);
+            return detector.scan(root, bounds, windowClasses.get(chosen.getId()),
+                    getResources().getDisplayMetrics().density);
+        } finally {
+            for (AccessibilityWindowInfo window : windows) window.recycle();
+        }
+    }
+
+    private void feedback(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+}

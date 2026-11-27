@@ -2,7 +2,7 @@
 
 Android 8.0 이상에서 동작하는 접근성 도구입니다.
 
-1. [APK 다운로드](../../raw/refs/heads/main/downloads/ad-close-1.0.0.apk)
+1. [APK 다운로드](https://github.com/halingim119-eng/ForApk/raw/refs/heads/main/downloads/ad-close-1.0.0.apk)
 2. 앱에서 **접근성 설정 열기**를 누른 뒤 **광고 닫기** 서비스를 켭니다.
 3. **작은 팝업 표시**를 켜면 화면 가장자리에 이동 가능한 버튼이 뜹니다. 광고가 감지되면 **×**를 누르세요.
 4. **자동 닫기**를 켜면 신뢰도가 높은 닫기 동작을 사용할 수 있습니다. 기본값은 꺼짐입니다.
