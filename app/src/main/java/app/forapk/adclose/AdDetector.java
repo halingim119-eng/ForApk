@@ -53,6 +53,11 @@ final class AdDetector {
                     + "|(플레이어블|미니게임|다음 광고).{0,16}(이동|건너뛰기|넘어가기).*");
     private static final Pattern ADVANCE_ID = Pattern.compile(
             "(^|_)(skip_to_playable|skip_to_end_card|skip_to_endcard|playable_skip|playable_cta)(_|$)");
+    private static final Pattern SKIP_LABEL = Pattern.compile(
+            "^(skip|skip (the |this )?(ad|advertisement)|광고(를)? (건너뛰기|스킵)|건너뛰기|스킵)$");
+    private static final Pattern SKIP_ID = Pattern.compile(
+            "(^|_)(skip_button|skip_btn|skip_ad|skip_ad_button|ad_skip|video_skip)(_|$)|^skip$");
+    private static final Pattern SKIP_ICON = Pattern.compile("^(⏭|⏩|⏵[|❘]|[▷▹▶►]\\s*[|❘│])$");
     private static final Pattern SYMBOL = Pattern.compile("^[x×✕✖✗☓╳]$");
 
     static final class Candidate {
@@ -110,6 +115,9 @@ final class AdDetector {
         boolean namedClose;
         boolean closeIcon;
         boolean adCloseId;
+        boolean skipLabel;
+        boolean skipId;
+        boolean skipIcon;
 
         Node(AccessibilityNodeInfo node, Node parent) {
             this.node = node;
@@ -130,6 +138,9 @@ final class AdDetector {
             namedClose = matches(GENERIC) || CLOSE_ID.matcher(resource).find();
             closeIcon = matches(SYMBOL);
             adCloseId = AD_CLOSE_ID.matcher(resource).find();
+            skipLabel = matches(SKIP_LABEL);
+            skipId = SKIP_ID.matcher(resource).find();
+            skipIcon = matches(SKIP_ICON);
         }
 
         boolean matches(Pattern pattern) {
@@ -183,7 +194,8 @@ final class AdDetector {
             Node panel = containingPanel(entry, panels);
             Rect scope = panel == null ? windowBounds : panel.bounds;
             boolean adButton = entry.explicitClose;
-            boolean corner = inTopCorner(entry.bounds, scope, density, adButton || entry.namedClose);
+            boolean corner = inTopCorner(entry.bounds, scope, density,
+                    adButton || entry.namedClose || entry.skipLabel);
             boolean named = entry.namedClose;
             boolean symbol = entry.closeIcon;
             boolean supported = panel != null || knownAdWindow;
@@ -192,24 +204,28 @@ final class AdDetector {
             int action = entry.action;
             boolean identifiedAdClose = entry.adCloseId && !callsToAction.isEmpty();
             boolean nearbyAd = labeledPanel || playableAd || continuingAd || identifiedAdClose;
+            boolean skip = action == CLICK && corner && (supported || nearbyAd)
+                    && (entry.skipLabel || entry.skipId || entry.skipIcon);
             if (action == 0 || (!supported && !(nearbyAd && corner))) continue;
 
             boolean dismiss = action == DISMISS && (supported || labeledPanel || adButton);
             boolean regularClose = named && (supported || nearbyAd)
                     && (corner || (supported && entry.bounds.height() <= 60 * density));
             boolean iconClose = symbol && corner && (supported || nearbyAd);
-            if (!adButton && !dismiss && !regularClose && !iconClose) continue;
+            if (!adButton && !dismiss && !regularClose && !iconClose && !skip) continue;
             int score = (knownAdWindow ? 30 : 0) + (panel != null ? 28 : 0);
             score += labeledPanel ? 18 : 0;
             score += identifiedAdClose ? 24 : 0;
             score += adButton ? 36 : 0;
             score += dismiss ? 35 : 0;
             score += regularClose ? 20 : 0;
+            score += skip && (entry.skipLabel || entry.skipId) ? 10 : 0;
             score += corner ? 8 : 0;
             boolean automatic = !waiting && !reward
                     && ((adButton && (supported || nearbyAd))
                     || (supported && (dismiss || (regularClose && corner)))
-                    || (identifiedAdClose && regularClose && corner));
+                    || (identifiedAdClose && regularClose && corner)
+                    || (skip && (entry.skipLabel || (entry.skipId && supported))));
             result.candidates.add(new Candidate(entry.node, action, identity(result.app, entry, action),
                     automatic, score));
         }
@@ -230,6 +246,9 @@ final class AdDetector {
                     parent.namedClose |= entry.namedClose;
                     parent.closeIcon |= entry.closeIcon;
                     parent.adCloseId |= entry.adCloseId;
+                    parent.skipLabel |= entry.skipLabel;
+                    parent.skipId |= entry.skipId;
+                    parent.skipIcon |= entry.skipIcon;
                 }
             }
             return;
@@ -308,7 +327,7 @@ final class AdDetector {
         }
         if (entry.id.isEmpty()) {
             char labelType = entry.explicitClose ? 'A' : entry.matches(GENERIC) ? 'C'
-                    : entry.closeIcon ? 'X' : 'D';
+                    : entry.closeIcon ? 'X' : entry.skipLabel || entry.skipIcon ? 'S' : 'D';
             signature.append('|').append(labelType);
         }
 

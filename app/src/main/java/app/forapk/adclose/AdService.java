@@ -314,11 +314,20 @@ public final class AdService extends AccessibilityService {
             AccessibilityWindowInfo chosen = null;
             for (AccessibilityWindowInfo window : windows) {
                 if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                        || window.isInPictureInPictureMode()
                         || (!window.isActive() && !window.isFocused())) continue;
                 if (chosen == null || window.getLayer() > chosen.getLayer()) chosen = window;
             }
             AccessibilityNodeInfo root = chosen == null ? getRootInActiveWindow() : chosen.getRoot();
             if (root == null) return null;
+            if (chosen == null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window.getId() == root.getWindowId() && window.isInPictureInPictureMode()) {
+                        root.recycle();
+                        return null;
+                    }
+                }
+            }
             Rect bounds = new Rect();
             if (chosen != null) chosen.getBoundsInScreen(bounds);
             if (bounds.isEmpty()) root.getBoundsInScreen(bounds);
