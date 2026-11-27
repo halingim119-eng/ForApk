@@ -23,6 +23,8 @@ public final class AdService extends AccessibilityService {
     private static final long SCAN_DELAY = 160;
     private static final long STABLE_DELAY = 360;
     private static final long AUTO_INTERVAL = 1600;
+    private static final long AD_RESCAN_DELAY = 900;
+    private static final long AD_STAGE_TIMEOUT = 12_000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final AdDetector detector = new AdDetector();
@@ -30,7 +32,7 @@ public final class AdService extends AccessibilityService {
     private final Set<String> attempted = new HashSet<>();
     private final List<Seen> seen = new ArrayList<>();
     private final Runnable scanTask = () -> {
-        scanQueued = false;
+        scanAt = 0;
         refresh();
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener options = this::onOption;
@@ -43,7 +45,10 @@ public final class AdService extends AccessibilityService {
     private long stableSince;
     private long nextAutomatic;
     private Pending pending;
-    private boolean scanQueued;
+    private long scanAt;
+    private int adWindow = -1;
+    private String adApp = "";
+    private long adEvidenceAt;
 
     private static final class Seen {
         final String key;
@@ -99,8 +104,9 @@ public final class AdService extends AccessibilityService {
     @Override
     public void onInterrupt() {
         handler.removeCallbacks(scanTask);
-        scanQueued = false;
+        scanAt = 0;
         pending = null;
+        clearAdEvidence();
         clearSeen();
         if (overlay != null) overlay.update(false, Collections.emptySet(), store.records());
     }
@@ -139,14 +145,11 @@ public final class AdService extends AccessibilityService {
     }
 
     private void enqueue(long delay) {
-        if (delay == 0) {
-            handler.removeCallbacks(scanTask);
-            scanQueued = false;
-        }
-        if (!scanQueued) {
-            scanQueued = true;
-            handler.postDelayed(scanTask, delay);
-        }
+        long due = SystemClock.uptimeMillis() + delay;
+        if (scanAt != 0 && scanAt <= due) return;
+        handler.removeCallbacks(scanTask);
+        scanAt = due;
+        handler.postAtTime(scanTask, due);
     }
 
     private void refresh() {
@@ -189,6 +192,7 @@ public final class AdService extends AccessibilityService {
             updateOverlay(result.adVisible, visible, false);
             if (pending != null) enqueue(Math.max(1, pending.verifyAt - now));
             tryAutomatic(result, now);
+            if (result.adVisible && result.candidates.isEmpty()) enqueue(AD_RESCAN_DELAY);
         }
     }
 
@@ -313,22 +317,45 @@ public final class AdService extends AccessibilityService {
                         || (!window.isActive() && !window.isFocused())) continue;
                 if (chosen == null || window.getLayer() > chosen.getLayer()) chosen = window;
             }
-            if (chosen == null) return null;
-            AccessibilityNodeInfo root = chosen.getRoot();
+            AccessibilityNodeInfo root = chosen == null ? getRootInActiveWindow() : chosen.getRoot();
             if (root == null) return null;
-            String app = root.getPackageName() == null ? "" : root.getPackageName().toString();
-            if (app.isEmpty() || app.equals("com.android.settings") || app.equals("com.android.systemui")
-                    || app.endsWith(".permissioncontroller") || app.endsWith(".packageinstaller")) {
-                root.recycle();
-                return null;
-            }
             Rect bounds = new Rect();
-            chosen.getBoundsInScreen(bounds);
-            return detector.scan(root, bounds, windowClasses.get(chosen.getId()),
-                    getResources().getDisplayMetrics().density);
+            if (chosen != null) chosen.getBoundsInScreen(bounds);
+            if (bounds.isEmpty()) root.getBoundsInScreen(bounds);
+            return scanWindow(root, bounds);
         } finally {
             for (AccessibilityWindowInfo window : windows) window.recycle();
         }
+    }
+
+    private AdDetector.Analysis scanWindow(AccessibilityNodeInfo root, Rect bounds) {
+        String app = root.getPackageName() == null ? "" : root.getPackageName().toString();
+        if (bounds.isEmpty() || app.isEmpty() || app.equals("com.android.settings")
+                || app.equals("com.android.systemui") || app.endsWith(".permissioncontroller")
+                || app.endsWith(".packageinstaller")) {
+            clearAdEvidence();
+            root.recycle();
+            return null;
+        }
+        int window = root.getWindowId();
+        long now = SystemClock.uptimeMillis();
+        if (adWindow != window || !adApp.equals(app)) clearAdEvidence();
+        boolean recentAd = adWindow == window && adApp.equals(app)
+                && now - adEvidenceAt <= AD_STAGE_TIMEOUT;
+        AdDetector.Analysis result = detector.scan(root, bounds, windowClasses.get(window),
+                getResources().getDisplayMetrics().density, recentAd);
+        if (result.adEvidence) {
+            adWindow = window;
+            adApp = app;
+            adEvidenceAt = now;
+        }
+        return result;
+    }
+
+    private void clearAdEvidence() {
+        adWindow = -1;
+        adApp = "";
+        adEvidenceAt = 0;
     }
 
     private void feedback(String message) {

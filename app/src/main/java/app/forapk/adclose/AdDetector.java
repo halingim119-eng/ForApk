@@ -21,12 +21,12 @@ final class AdDetector {
     private static final Pattern CAMEL_BOUNDARY = Pattern.compile("([a-z0-9])([A-Z])");
     private static final Pattern AD_PANEL = Pattern.compile(
             "(^|_)(interstitial|rewarded|sponsored_panel|ad_view|ad_overlay|ad_dialog|"
-                    + "ad_panel|ad_container|ad_activity|fullscreen_ad|mraid)(_|$)");
+                    + "ad_panel|ad_container|ad_activity|fullscreen_ad|mraid|ad_webview|ad_endcard|ad_end_card|playable_ad)(_|$)");
     private static final Pattern AD_SDK = Pattern.compile(
             "com\\.google\\.android\\.gms\\.ads\\.adactivity|com\\.applovin\\..*fullscreen|"
                     + "com\\.unity3d\\.ads\\..*adunit|ironsource\\..*interstitial");
     private static final Pattern DISCLOSURE = Pattern.compile(
-            "^(ad|ads|advertisement|sponsored|promoted|광고|스폰서|广告|廣告|広告)([ .·:：].{0,42})?$");
+            "^(ad|ads|advertisement|sponsored|promoted|adchoices|why this ad|광고|스폰서|广告|廣告|広告)([ .·:：].{0,42})?$");
     private static final Pattern CTA = Pattern.compile(
             "^(install|install now|download|download now|learn more|shop now|open app|"
                     + "설치(하기)?|다운로드(하기)?|자세히 알아보기|자세히 보기|앱 열기)$");
@@ -39,8 +39,8 @@ final class AdDetector {
     private static final Pattern CLOSE_ID = Pattern.compile(
             "(^|_)(close|dismiss|endcard_close)(_|$)");
     private static final Pattern EXPLICIT = Pattern.compile(
-            "^(close (this )?(ad|advertisement)|dismiss (this )?ad|skip (this )?ad|"
-                    + "광고 닫기|광고 건너뛰기|広告を閉じる|关闭广告|關閉廣告)$");
+            "^(close (the |this )?(ad|advertisement)|dismiss (the |this )?(ad|advertisement)|"
+                    + "광고 닫기|광고 종료|広告を閉じる|关闭广告|關閉廣告)$");
     private static final Pattern GENERIC = Pattern.compile(
             "^(close|dismiss|닫기|閉じる|关闭|關閉)$");
     private static final Pattern ADVANCE = Pattern.compile(
@@ -71,6 +71,7 @@ final class AdDetector {
         final String app;
         final List<Candidate> candidates = new ArrayList<>();
         boolean adVisible;
+        boolean adEvidence;
         private final List<Node> nodes = new ArrayList<>();
 
         Analysis(int window, String app) {
@@ -99,6 +100,7 @@ final class AdDetector {
         final int action;
         boolean advancesAd;
         boolean installAction;
+        boolean explicitClose;
 
         Node(AccessibilityNodeInfo node, Node parent) {
             this.node = node;
@@ -114,6 +116,7 @@ final class AdDetector {
             action = action(node);
             advancesAd = matches(ADVANCE) || ADVANCE_ID.matcher(resource).find();
             installAction = matches(CTA);
+            explicitClose = matches(EXPLICIT);
         }
 
         boolean matches(Pattern pattern) {
@@ -122,7 +125,7 @@ final class AdDetector {
     }
 
     Analysis scan(AccessibilityNodeInfo root, Rect windowBounds, String windowClass,
-                  float density) {
+                  float density, boolean recentAd) {
         Analysis result = new Analysis(root.getWindowId(), string(root.getPackageName()));
         Node first = new Node(root, null);
         result.nodes.add(first);
@@ -145,12 +148,13 @@ final class AdDetector {
             if (entry.matches(DISCLOSURE)) disclosures.add(entry);
             if (entry.matches(CTA)) callsToAction.add(entry);
             playableStage |= entry.advancesAd;
-            if (entry.action == 0 && (entry.advancesAd || entry.installAction)) {
+            if (entry.action == 0 && (entry.advancesAd || entry.installAction || entry.explicitClose)) {
                 for (Node parent = entry.parent; parent != null; parent = parent.parent) {
                     if (parent.action == 0) continue;
                     if (parent.action == CLICK) {
                         parent.advancesAd |= entry.advancesAd;
                         parent.installAction |= entry.installAction;
+                        parent.explicitClose |= entry.explicitClose;
                     }
                     break;
                 }
@@ -161,8 +165,10 @@ final class AdDetector {
         }
 
         boolean playableAd = playableStage && !callsToAction.isEmpty();
-        result.adVisible = knownAdWindow || !panels.isEmpty() || playableAd
+        result.adEvidence = knownAdWindow || !panels.isEmpty() || playableAd
                 || (!disclosures.isEmpty() && !callsToAction.isEmpty());
+        boolean continuingAd = recentAd && (!callsToAction.isEmpty() || playableStage || waiting);
+        result.adVisible = result.adEvidence || continuingAd;
 
         for (Node entry : result.nodes) {
             if (entry.advancesAd || entry.installAction) continue;
@@ -170,7 +176,7 @@ final class AdDetector {
                     || entry.node.isEditable() || entry.bounds.isEmpty()) continue;
             Node panel = containingPanel(entry, panels);
             Rect scope = panel == null ? windowBounds : panel.bounds;
-            boolean adButton = entry.matches(EXPLICIT);
+            boolean adButton = entry.explicitClose;
             boolean closeResource = CLOSE_ID.matcher(entry.resource).find();
             boolean named = entry.matches(GENERIC) || closeResource;
             boolean symbol = entry.matches(SYMBOL);
@@ -179,13 +185,13 @@ final class AdDetector {
             boolean disclosure = closeTo(entry, disclosures);
             boolean labeledPanel = disclosure && closeTo(entry, callsToAction);
             int action = entry.action;
-            boolean independentSignals = adButton && corner && (disclosure || closeResource);
-            if (action == 0 || (!supported && !labeledPanel && !independentSignals && !(playableAd && corner))) continue;
+            boolean nearbyAd = labeledPanel || playableAd || continuingAd;
+            if (action == 0 || (!supported && !(nearbyAd && corner))) continue;
 
-            boolean dismiss = action == DISMISS && (supported || adButton || labeledPanel);
-            boolean regularClose = named && (supported || (labeledPanel && corner))
-                    && (corner || entry.bounds.height() <= 60 * density);
-            boolean iconClose = symbol && corner && (supported || labeledPanel || playableAd);
+            boolean dismiss = action == DISMISS && (supported || labeledPanel || adButton);
+            boolean regularClose = named && (supported || nearbyAd)
+                    && (corner || (supported && entry.bounds.height() <= 60 * density));
+            boolean iconClose = symbol && corner && (supported || nearbyAd);
             if (!adButton && !dismiss && !regularClose && !iconClose) continue;
             int score = (knownAdWindow ? 30 : 0) + (panel != null ? 28 : 0);
             score += labeledPanel ? 18 : 0;
@@ -194,7 +200,7 @@ final class AdDetector {
             score += regularClose ? 20 : 0;
             score += corner ? 8 : 0;
             boolean automatic = !waiting && !reward
-                    && ((adButton && (supported || labeledPanel))
+                    && ((adButton && (supported || nearbyAd))
                     || (supported && (dismiss || (regularClose && corner))));
             result.candidates.add(new Candidate(entry.node, action, identity(result.app, entry, action),
                     automatic, score));
@@ -273,7 +279,7 @@ final class AdDetector {
             signature.append('|').append(current.id).append(':').append(current.kind);
         }
         if (entry.id.isEmpty()) {
-            char labelType = entry.matches(EXPLICIT) ? 'A' : entry.matches(GENERIC) ? 'C'
+            char labelType = entry.explicitClose ? 'A' : entry.matches(GENERIC) ? 'C'
                     : entry.matches(SYMBOL) ? 'X' : 'D';
             signature.append('|').append(labelType);
         }
