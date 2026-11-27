@@ -1,8 +1,10 @@
 package app.forapk.adclose;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
 import android.content.SharedPreferences;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
@@ -66,11 +68,13 @@ public final class AdService extends AccessibilityService {
         final String key;
         final String app;
         final long verifyAt;
+        final boolean touch;
 
-        Pending(String key, String app, long verifyAt) {
+        Pending(String key, String app, long verifyAt, boolean touch) {
             this.key = key;
             this.app = app;
             this.verifyAt = verifyAt;
+            this.touch = touch;
         }
     }
 
@@ -183,6 +187,8 @@ public final class AdService extends AccessibilityService {
             if (pending != null && now >= pending.verifyAt) {
                 if (pending.app.equals(result.app) && !result.adVisible && !visible.contains(pending.key)) {
                     store.confirm(pending.key);
+                } else if (pending.touch && pending.app.equals(result.app) && visible.contains(pending.key)) {
+                    feedback("터치를 보냈지만 같은 광고 버튼이 아직 보여요");
                 }
                 pending = null;
             }
@@ -224,7 +230,7 @@ public final class AdService extends AccessibilityService {
             enqueue(legalAt - now);
             return;
         }
-        perform(result, candidate);
+        perform(result, candidate, false);
     }
 
     private void closeManually(String requested) {
@@ -239,7 +245,7 @@ public final class AdService extends AccessibilityService {
                     feedback(requested == null ? "닫을 수 있는 광고가 감지되지 않았어요"
                             : "현재 화면에서 실행할 수 없는 동작이에요");
                 }
-            } else if (!perform(result, candidate)) {
+            } else if (!perform(result, candidate, true)) {
                 feedback("닫기 동작을 실행할 수 없어요");
             }
         }
@@ -261,13 +267,82 @@ public final class AdService extends AccessibilityService {
         return first;
     }
 
-    private boolean perform(AdDetector.Analysis result, AdDetector.Candidate candidate) {
+    private boolean perform(AdDetector.Analysis result, AdDetector.Candidate candidate, boolean manual) {
         attempted.add(candidate.key);
+        Rect scannedBounds = new Rect();
+        candidate.node.getBoundsInScreen(scannedBounds);
         if (!candidate.node.refresh() || !candidate.node.isVisibleToUser()
-                || !candidate.node.isEnabled() || !candidate.node.performAction(candidate.action)) return false;
+                || !candidate.node.isEnabled()) return false;
+
+        if (manual && candidate.action == AdDetector.CLICK) {
+            Rect currentBounds = new Rect();
+            candidate.node.getBoundsInScreen(currentBounds);
+            if (!scannedBounds.equals(currentBounds) || candidate.node.getWindowId() != result.window
+                    || !sendTap(result.window, currentBounds, candidate.key, result.app)) return false;
+        } else {
+            if (!candidate.node.performAction(candidate.action)) return false;
+            beginVerification(candidate.key, result.app);
+        }
         store.discover(result.app, candidate);
-        beginVerification(candidate.key, result.app);
         return true;
+    }
+
+    private boolean sendTap(int targetWindow, Rect button, String key, String app) {
+        float density = getResources().getDisplayMetrics().density;
+        if (button.isEmpty() || button.width() > 120 * density || button.height() > 76 * density) {
+            return false;
+        }
+        int x = button.centerX();
+        int y = button.centerY();
+        if (x < 0 || y < 0 || !isUncovered(targetWindow, x, y)) return false;
+
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription tap = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 65))
+                .build();
+        long now = SystemClock.uptimeMillis();
+        Pending verification = new Pending(key, app, now + 950, true);
+        GestureResultCallback callback = new GestureResultCallback() {
+            @Override
+            public void onCancelled(GestureDescription gesture) {
+                if (pending != verification) return;
+                pending = null;
+                feedback("Android가 터치 동작을 취소했어요");
+                enqueue(0);
+            }
+        };
+        if (!dispatchGesture(tap, callback, handler)) return false;
+        pending = verification;
+        nextAutomatic = now + AUTO_INTERVAL;
+        enqueue(SCAN_DELAY);
+        return true;
+    }
+
+    private boolean isUncovered(int targetWindow, int x, int y) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        try {
+            AccessibilityWindowInfo target = null;
+            Rect bounds = new Rect();
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getId() == targetWindow) {
+                    target = window;
+                    break;
+                }
+            }
+            if (target == null || target.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                    || target.isInPictureInPictureMode()) return false;
+            target.getBoundsInScreen(bounds);
+            if (!bounds.contains(x, y)) return false;
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getLayer() <= target.getLayer()) continue;
+                window.getBoundsInScreen(bounds);
+                if (bounds.contains(x, y)) return false;
+            }
+            return true;
+        } finally {
+            for (AccessibilityWindowInfo window : windows) window.recycle();
+        }
     }
 
     private void observeNativeClick(AccessibilityEvent event) {
@@ -295,7 +370,7 @@ public final class AdService extends AccessibilityService {
 
     private void beginVerification(String key, String app) {
         long now = SystemClock.uptimeMillis();
-        pending = new Pending(key, app, now + 520);
+        pending = new Pending(key, app, now + 520, false);
         nextAutomatic = now + AUTO_INTERVAL;
         enqueue(SCAN_DELAY);
     }
