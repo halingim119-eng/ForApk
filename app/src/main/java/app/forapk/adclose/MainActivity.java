@@ -25,10 +25,11 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     private AdStore store;
     private TextView status;
-    private TextView settings;
+    private TextView permissionStatus;
+    private TextView popupStatus;
     private LinearLayout entries;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
-        if (AdStore.SERVICE.equals(key)) showServiceStatus();
+        if (AdStore.SERVICE.equals(key) || AdStore.OVERLAY.equals(key)) showServiceStatus();
         if (AdStore.RECORDS.equals(key)) showRecords();
     };
 
@@ -60,20 +61,11 @@ public final class MainActivity extends Activity {
         add(service, status, 0);
         add(service, Ui.text(this, "화면의 접근성 정보를 확인해 광고의 닫기 동작을 찾아요.", 14,
                 Ui.MINT, false), 7);
-        settings = Ui.button(this, "접근성 설정 열기", Ui.INK, Ui.MINT, this::openSettings);
-        add(service, settings, 15);
         add(content, service, 22);
 
         LinearLayout options = card(Ui.WHITE);
-        add(options, toggle("작은 팝업 표시", "광고를 감지하면 ×가 밝아져요. ×를 끌어 위치를 옮겨요.",
-                AdStore.OVERLAY), 0);
-        View divider = new View(this);
-        divider.setBackgroundColor(Ui.LINE);
-        LinearLayout.LayoutParams dividerSize = new LinearLayout.LayoutParams(-1, dp(1));
-        dividerSize.topMargin = dp(12);
-        options.addView(divider, dividerSize);
         add(options, toggle("자동 닫기", "광고와 닫기 동작이 확실할 때 자동으로 실행해요.",
-                AdStore.AUTO), 12);
+                AdStore.AUTO), 0);
         add(content, options, 12);
         add(content, Ui.button(this, "감지 테스트", Ui.GREEN, Ui.MINT, this::showDemo), 12);
 
@@ -81,6 +73,12 @@ public final class MainActivity extends Activity {
         add(content, actions, 24);
         entries = card(Ui.WHITE);
         add(content, entries, 9);
+
+        TextView permissions = Ui.text(this, "권한 및 팝업", 20, Ui.INK, true);
+        add(content, permissions, 24);
+        add(content, permissionCard(), 9);
+        add(service, Ui.button(this, "권한 설정 보기", Ui.INK, Ui.MINT,
+                () -> scroll.smoothScrollTo(0, permissions.getTop())), 15);
         setContentView(scroll);
     }
 
@@ -150,6 +148,27 @@ public final class MainActivity extends Activity {
         return row;
     }
 
+    private LinearLayout permissionCard() {
+        LinearLayout card = card(Ui.WHITE);
+        add(card, Ui.text(this, "접근성 서비스", 16, Ui.INK, true), 0);
+        permissionStatus = Ui.text(this, "", 13, Ui.GRAY, false);
+        add(card, permissionStatus, 4);
+        add(card, Ui.button(this, "접근성 설정 열기", Ui.INK, Ui.MINT, this::openSettings), 12);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Ui.LINE);
+        LinearLayout.LayoutParams dividerSize = new LinearLayout.LayoutParams(-1, dp(1));
+        dividerSize.topMargin = dp(16);
+        card.addView(divider, dividerSize);
+
+        add(card, toggle("작은 팝업 표시", "×를 끌어서 위치를 옮길 수 있어요.", AdStore.OVERLAY), 12);
+        popupStatus = Ui.text(this, "", 13, Ui.GREEN, false);
+        add(card, popupStatus, 5);
+        add(card, Ui.text(this, "팝업은 접근성 서비스로 표시돼요. ‘다른 앱 위에 표시’ 권한은 따로 필요 없어요.",
+                13, Ui.GRAY, false), 5);
+        return card;
+    }
+
     private void openSettings() {
         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
     }
@@ -167,12 +186,21 @@ public final class MainActivity extends Activity {
                 }
             }
         }
-        if (enabled && store.enabled(AdStore.SERVICE)) {
+        boolean connected = enabled && store.enabled(AdStore.SERVICE);
+        if (connected) {
             status.setText("감지 서비스 켜짐");
         } else if (enabled) {
             status.setText("감지 서비스 연결 중");
         } else {
             status.setText("접근성 서비스 꺼짐");
+        }
+        permissionStatus.setText(status.getText());
+        if (!store.enabled(AdStore.OVERLAY)) {
+            popupStatus.setText("팝업 꺼짐");
+        } else if (connected) {
+            popupStatus.setText("팝업 설정 켜짐");
+        } else {
+            popupStatus.setText("접근성 서비스 연결 후 팝업이 표시돼요.");
         }
     }
 

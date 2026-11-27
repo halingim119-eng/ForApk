@@ -2,9 +2,9 @@
 
 Android 8.0 이상에서 동작하는 접근성 도구입니다.
 
-1. [APK 다운로드](https://github.com/halingim119-eng/ForApk/raw/refs/heads/main/downloads/ad-close-1.0.0.apk)
-2. 앱에서 **접근성 설정 열기**를 누른 뒤 **광고 닫기** 서비스를 켭니다.
-3. **작은 팝업 표시**를 켜면 화면 가장자리에 이동 가능한 버튼이 뜹니다. 광고가 감지되면 **×**를 누르세요.
+1. [APK 다운로드](https://github.com/halingim119-eng/ForApk/raw/refs/heads/main/downloads/ad-close-1.0.1.apk)
+2. 앱 하단의 **권한 및 팝업**에서 **접근성 설정 열기**를 누른 뒤 **광고 닫기** 서비스를 켭니다.
+3. **작은 팝업 표시**를 켜면 화면 가장자리에 이동 가능한 버튼이 뜹니다. 광고가 감지되면 **×**를 누르세요. 팝업은 접근성 서비스에서 표시되므로 **다른 앱 위에 표시** 권한을 따로 켤 필요가 없습니다.
 4. **자동 닫기**를 켜면 신뢰도가 높은 닫기 동작을 사용할 수 있습니다. 기본값은 꺼짐입니다.
 5. 감지된 동작은 앱의 목록과 팝업 패널에 나타납니다. **★**로 찜하면 목록 위에 표시되고, 현재 화면과 일치하면 먼저 사용됩니다.
 
@@ -12,4 +12,4 @@ Android 8.0 이상에서 동작하는 접근성 도구입니다.
 
 ## 빌드
 
-Android Studio에서 프로젝트를 열거나, Android SDK 35와 Gradle 8.10.2가 설치된 환경에서 `gradle :app:assembleDebug`를 실행합니다. APK는 `app/build/outputs/apk/debug/`에 생성됩니다. 제공하는 APK는 설치용으로 서명된 첫 버전입니다. 앱의 **감지 테스트**로 접근성 액션과 작은 팝업을 확인할 수 있습니다.
+Android Studio에서 프로젝트를 열거나, Android SDK 35와 Gradle 8.10.2가 설치된 환경에서 `gradle :app:assembleDebug`를 실행합니다. APK는 `app/build/outputs/apk/debug/`에 생성됩니다. 제공하는 APK는 설치용으로 서명된 버전입니다. 앱의 **감지 테스트**로 접근성 액션과 작은 팝업을 확인할 수 있습니다.
