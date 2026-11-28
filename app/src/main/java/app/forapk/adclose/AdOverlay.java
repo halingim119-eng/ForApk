@@ -32,6 +32,8 @@ final class AdOverlay {
     private final ScrollView panel;
     private final TextView closeButton;
     private final TextView listButton;
+    private final TextView autoButton;
+    private Boolean autoEnabled;
 
     private boolean shown;
     private boolean expanded;
@@ -70,13 +72,19 @@ final class AdOverlay {
         closeButton = Ui.button(context, "×", Ui.WHITE, Ui.GREEN, () -> close.run(null));
         closeButton.setTextSize(24);
         closeButton.setContentDescription("현재 광고 닫기");
-        compact(bar, closeButton);
+        compact(bar, closeButton, 44);
         closeButton.setOnTouchListener(new Drag());
+
+        autoButton = Ui.button(context, "자동", Ui.WHITE, Ui.GREEN,
+                () -> store.set(AdStore.AUTO, !store.enabled(AdStore.AUTO)));
+        autoButton.setTextSize(12);
+        compact(bar, autoButton, 56);
+        updateAutoButton();
 
         listButton = Ui.button(context, "≡", Ui.WHITE, Ui.GREEN, this::togglePanel);
         listButton.setTextSize(19);
         listButton.setContentDescription("닫기 동작 목록 열기");
-        compact(bar, listButton);
+        compact(bar, listButton, 44);
 
         panel = new ScrollView(context);
         panel.setFillViewport(false);
@@ -98,10 +106,10 @@ final class AdOverlay {
         return Ui.dp(context, size);
     }
 
-    private void compact(LinearLayout bar, TextView view) {
+    private void compact(LinearLayout bar, TextView view, int width) {
         view.setPadding(0, 0, 0, 0);
         view.setMinHeight(0);
-        bar.addView(view, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        bar.addView(view, new LinearLayout.LayoutParams(dp(width), dp(44)));
     }
 
     void show() {
@@ -125,6 +133,7 @@ final class AdOverlay {
     }
 
     void update(boolean adVisible, Set<String> available, List<AdStore.Record> updated) {
+        updateAutoButton();
         records = updated;
         this.available = available;
         boolean ready = !available.isEmpty();
@@ -139,6 +148,16 @@ final class AdOverlay {
             closeButton.setContentDescription(screenStatus);
         }
         if (expanded) renderList();
+    }
+
+    void updateAutoButton() {
+        boolean enabled = store.enabled(AdStore.AUTO);
+        if (autoEnabled != null && enabled == autoEnabled) return;
+        autoEnabled = enabled;
+        autoButton.setText(enabled ? "자동 켬" : "자동 끔");
+        autoButton.setContentDescription(enabled ? "자동 닫기 켜짐 · 끄기" : "자동 닫기 꺼짐 · 켜기");
+        autoButton.setTextColor(enabled ? Ui.INK : Ui.WHITE);
+        autoButton.setBackground(Ui.ripple(context, enabled ? Ui.MINT : Ui.GREEN, 24));
     }
 
     private void togglePanel() {
@@ -196,7 +215,7 @@ final class AdOverlay {
         } else {
             windows.getDefaultDisplay().getRectSize(screen);
         }
-        int x = Math.max(0, Math.min(position.x, screen.width() - Math.max(root.getWidth(), dp(94))));
+        int x = Math.max(0, Math.min(position.x, screen.width() - Math.max(root.getWidth(), dp(150))));
         int y = Math.max(0, Math.min(position.y, screen.height() - Math.max(root.getHeight(), dp(50)) - dp(56)));
         boolean changed = x != position.x || y != position.y;
         position.x = x;

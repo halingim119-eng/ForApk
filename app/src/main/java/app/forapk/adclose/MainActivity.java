@@ -27,11 +27,13 @@ public final class MainActivity extends Activity {
     private TextView permissionStatus;
     private TextView popupStatus;
     private TextView lastAction;
+    private Switch autoSwitch;
     private LinearLayout entries;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
         if (AdStore.SERVICE.equals(key) || AdStore.OVERLAY.equals(key)) showServiceStatus();
         if (AdStore.RECORDS.equals(key)) showRecords();
         if (AdStore.LAST_MANUAL_ACTION.equals(key)) showLastAction();
+        if (AdStore.AUTO.equals(key)) autoSwitch.setChecked(store.enabled(AdStore.AUTO));
     };
 
     @Override
@@ -94,6 +96,7 @@ public final class MainActivity extends Activity {
         showServiceStatus();
         showRecords();
         showLastAction();
+        autoSwitch.setChecked(store.enabled(AdStore.AUTO));
     }
 
     @Override
@@ -144,6 +147,7 @@ public final class MainActivity extends Activity {
         add(labels, Ui.text(this, description, 13, Ui.GRAY, false), 4);
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         Switch control = new Switch(this);
+        if (AdStore.AUTO.equals(key)) autoSwitch = control;
         control.setMinHeight(dp(48));
         control.setPadding(dp(8), 0, 0, 0);
         control.setContentDescription(title);

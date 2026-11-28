@@ -30,6 +30,8 @@ final class AdDetector {
             "^(ad|ads|advertisement|sponsored|promoted|adchoices|why this ad|광고|스폰서|广告|廣告|広告)([ .·:：].{0,42})?$");
     private static final Pattern AD_DISCLOSURE_ID = Pattern.compile(
             "(^|_)(ad_choices|adchoices|ad_attribution|ad_disclosure)(_|$)");
+    private static final Pattern STORE = Pattern.compile(
+            "^(google play( 스토어)?|app store|galaxy store|앱 스토어|갤럭시 스토어)$");
     private static final Pattern CTA = Pattern.compile(
             "^(install|install now|download|download now|learn more|shop now|open app|"
                     + "설치(하기)?|다운로드(하기)?|자세히 알아보기|자세히 보기|앱 열기)$");
@@ -158,6 +160,7 @@ final class AdDetector {
         List<Node> panels = new ArrayList<>();
         List<Node> disclosures = new ArrayList<>();
         List<Node> callsToAction = new ArrayList<>();
+        List<Node> storeBadges = new ArrayList<>();
         boolean knownAdWindow = AD_SDK.matcher(normalize(windowClass)).find();
         boolean playableStage = false;
         boolean waiting = false;
@@ -174,6 +177,7 @@ final class AdDetector {
                 disclosures.add(entry);
             }
             if (entry.matches(CTA)) callsToAction.add(entry);
+            if (entry.matches(STORE)) storeBadges.add(entry);
             playableStage |= entry.advancesAd;
             if (entry.action == 0) forwardButtonLabel(entry, density);
             waiting |= WAIT.matcher(entry.text).find() || WAIT.matcher(entry.description).find();
@@ -181,8 +185,15 @@ final class AdDetector {
                     || REWARD.matcher(entry.description).find();
         }
 
+        boolean installCard = false;
+        for (Node badge : storeBadges) {
+            if (closeTo(badge, callsToAction)) {
+                installCard = true;
+                break;
+            }
+        }
         boolean playableAd = playableStage && !callsToAction.isEmpty();
-        result.adEvidence = knownAdWindow || !panels.isEmpty() || playableAd
+        result.adEvidence = knownAdWindow || !panels.isEmpty() || playableAd || installCard
                 || (!disclosures.isEmpty() && !callsToAction.isEmpty());
         boolean continuingAd = recentAd && (!callsToAction.isEmpty() || playableStage || waiting);
         result.adVisible = result.adEvidence || continuingAd;
@@ -203,7 +214,9 @@ final class AdDetector {
             boolean labeledPanel = disclosure && closeTo(entry, callsToAction);
             int action = entry.action;
             boolean identifiedAdClose = entry.adCloseId && !callsToAction.isEmpty();
-            boolean nearbyAd = labeledPanel || playableAd || continuingAd || identifiedAdClose;
+            boolean outsideCardClose = corner && (adButton || named)
+                    && (installCard || (result.adEvidence && !callsToAction.isEmpty()));
+            boolean nearbyAd = labeledPanel || playableAd || continuingAd || identifiedAdClose || outsideCardClose;
             boolean skip = action == CLICK && corner && (supported || nearbyAd)
                     && (entry.skipLabel || entry.skipId || entry.skipIcon);
             if (action == 0 || (!supported && !(nearbyAd && corner))) continue;
@@ -225,6 +238,7 @@ final class AdDetector {
                     && ((adButton && (supported || nearbyAd))
                     || (supported && (dismiss || (regularClose && corner)))
                     || (identifiedAdClose && regularClose && corner)
+                    || (outsideCardClose && installCard && regularClose)
                     || (skip && (entry.skipLabel || (entry.skipId && supported))));
             result.candidates.add(new Candidate(entry.node, action, identity(result.app, entry, action),
                     automatic, score));

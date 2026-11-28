@@ -142,6 +142,11 @@ public final class AdService extends AccessibilityService {
     }
 
     private void onOption(SharedPreferences preferences, String key) {
+        if (AdStore.AUTO.equals(key)) {
+            overlay.updateAutoButton();
+            stableKey = "";
+            if (store.enabled(AdStore.AUTO)) attempted.clear();
+        }
         if (AdStore.OVERLAY.equals(key) || AdStore.AUTO.equals(key)) enqueue(0);
     }
 
@@ -285,18 +290,18 @@ public final class AdService extends AccessibilityService {
             if (manual) report("버튼 상태가 바뀌었어요. 팝업의 ×를 다시 눌러주세요");
             return;
         }
-        if (manual && candidate.action == AdDetector.CLICK) {
+        if (candidate.action == AdDetector.CLICK) {
             Rect currentBounds = new Rect();
             candidate.node.getBoundsInScreen(currentBounds);
             if (!scannedBounds.equals(currentBounds)) {
-                report("버튼 위치가 바뀌었어요. 팝업의 ×를 다시 눌러주세요");
+                if (manual) report("버튼 위치가 바뀌었어요. 팝업의 ×를 다시 눌러주세요");
                 return;
             }
-            if (sendTap(result, candidate, currentBounds)) {
+            if (sendTap(result, candidate, currentBounds, manual)) {
                 store.discover(result.app, candidate);
                 return;
             }
-            sendNodeAction(result, candidate, "터치 불가 · 접근성 클릭");
+            sendNodeAction(result, candidate, manual ? "터치 불가 · 접근성 클릭" : null);
             return;
         }
         sendNodeAction(result, candidate, manual ? "창 닫기 요청" : null);
@@ -311,7 +316,7 @@ public final class AdService extends AccessibilityService {
         beginVerification(candidate.key, result.app, method);
     }
 
-    private boolean sendTap(AdDetector.Analysis result, AdDetector.Candidate candidate, Rect button) {
+    private boolean sendTap(AdDetector.Analysis result, AdDetector.Candidate candidate, Rect button, boolean manual) {
         float density = getResources().getDisplayMetrics().density;
         if (button.isEmpty() || button.width() > 120 * density || button.height() > 76 * density) {
             return false;
@@ -327,13 +332,13 @@ public final class AdService extends AccessibilityService {
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 65))
                 .build();
         long now = SystemClock.uptimeMillis();
-        Pending verification = new Pending(candidate.key, result.app, now + 950, "화면 터치");
+        Pending verification = new Pending(candidate.key, result.app, now + 950, manual ? "화면 터치" : null);
         GestureResultCallback callback = new GestureResultCallback() {
             @Override
             public void onCancelled(GestureDescription gesture) {
                 if (pending != verification) return;
                 pending = null;
-                retryCancelledTap(verification, targetWindow, button);
+                if (manual || store.enabled(AdStore.AUTO)) retryCancelledTap(verification, targetWindow, button);
             }
         };
         if (!dispatchGesture(tap, callback, handler)) return false;
@@ -352,12 +357,12 @@ public final class AdService extends AccessibilityService {
                     if (!candidate.key.equals(previous.key) || candidate.action != AdDetector.CLICK) continue;
                     candidate.node.getBoundsInScreen(bounds);
                     if (!button.equals(bounds)) continue;
-                    sendNodeAction(current, candidate, "터치 취소 · 접근성 클릭");
+                    sendNodeAction(current, candidate, previous.manualMethod == null ? null : "터치 취소 · 접근성 클릭");
                     return;
                 }
             }
         }
-        report("터치가 취소됐고 같은 버튼을 다시 찾지 못했어요");
+        if (previous.manualMethod != null) report("터치가 취소됐고 같은 버튼을 다시 찾지 못했어요");
         enqueue(0);
     }
 
@@ -465,7 +470,7 @@ public final class AdService extends AccessibilityService {
     private AdDetector.Analysis scanWindow(AccessibilityNodeInfo root, Rect bounds) {
         String app = root.getPackageName() == null ? "" : root.getPackageName().toString();
         if (bounds.isEmpty() || app.isEmpty() || app.equals("com.android.settings")
-                || app.equals("com.android.systemui") || app.endsWith(".permissioncontroller")
+                || app.equals("com.android.systemui") || app.equals("com.android.vending") || app.endsWith(".permissioncontroller")
                 || app.endsWith(".packageinstaller")) {
             clearAdEvidence();
             root.recycle();
