@@ -132,12 +132,12 @@ final class AdOverlay {
         listButton.setContentDescription("닫기 동작 목록 열기");
     }
 
-    void update(boolean adVisible, Set<String> available, List<AdStore.Record> updated) {
+    void update(boolean adVisible, boolean visualReady, Set<String> available, List<AdStore.Record> updated) {
         updateAutoButton();
         records = updated;
         this.available = available;
-        boolean ready = !available.isEmpty();
-        screenStatus = ready ? "현재 광고를 닫을 수 있어요"
+        boolean ready = visualReady || !available.isEmpty();
+        screenStatus = visualReady ? "화면 글자로 광고 닫기 가능" : ready ? "현재 광고를 닫을 수 있어요"
                 : adVisible ? "광고 감지 · 닫기 버튼 대기" : "현재 실행할 수 있는 동작이 없어요";
         String label = ready ? "×" : adVisible ? "…" : "×";
         if (!label.equals(closeLabel) || !screenStatus.contentEquals(closeButton.getContentDescription())) {

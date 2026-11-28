@@ -25,13 +25,14 @@ final class AdDetector {
                     + "ad_panel|ad_container|ad_activity|fullscreen_ad|mraid|ad_webview|ad_endcard|ad_end_card|playable_ad)(_|$)");
     private static final Pattern AD_SDK = Pattern.compile(
             "com\\.google\\.android\\.gms\\.ads\\.adactivity|com\\.applovin\\..*fullscreen|"
-                    + "com\\.unity3d\\.ads\\..*adunit|ironsource\\..*interstitial");
+                    + "com\\.unity3d\\.ads\\..*adunit|ironsource\\..*interstitial|"
+                    + "[.$](interstitial(ad)?|rewarded(ad)?|fullscreenad|playablead)(activity|dialog)$");
     private static final Pattern DISCLOSURE = Pattern.compile(
             "^(ad|ads|advertisement|sponsored|promoted|adchoices|why this ad|광고|스폰서|广告|廣告|広告)([ .·:：].{0,42})?$");
     private static final Pattern AD_DISCLOSURE_ID = Pattern.compile(
             "(^|_)(ad_choices|adchoices|ad_attribution|ad_disclosure)(_|$)");
     private static final Pattern STORE = Pattern.compile(
-            "^(google play( 스토어)?|app store|galaxy store|앱 스토어|갤럭시 스토어)$");
+            "^([0-5][.,][0-9]\\s*★?\\s*)?(google play( 스토어)?|app store|galaxy store|앱 스토어|갤럭시 스토어)$");
     private static final Pattern CTA = Pattern.compile(
             "^(install|install now|download|download now|learn more|shop now|open app|"
                     + "설치(하기)?|다운로드(하기)?|자세히 알아보기|자세히 보기|앱 열기)$");
@@ -84,6 +85,7 @@ final class AdDetector {
         final List<Candidate> candidates = new ArrayList<>();
         boolean adVisible;
         boolean adEvidence;
+        boolean waitingOrRewarded;
         private final List<Node> nodes = new ArrayList<>();
 
         Analysis(int window, String app) {
@@ -164,7 +166,7 @@ final class AdDetector {
         boolean knownAdWindow = AD_SDK.matcher(normalize(windowClass)).find();
         boolean playableStage = false;
         boolean waiting = false;
-        boolean reward = false;
+        boolean reward = REWARD.matcher(normalize(windowClass)).find();
         for (Node entry : result.nodes) {
             boolean visible = entry.node.isVisibleToUser() && !entry.bounds.isEmpty();
             if (!visible) continue;
@@ -194,9 +196,10 @@ final class AdDetector {
         }
         boolean playableAd = playableStage && !callsToAction.isEmpty();
         result.adEvidence = knownAdWindow || !panels.isEmpty() || playableAd || installCard
-                || (!disclosures.isEmpty() && !callsToAction.isEmpty());
+                || ((!disclosures.isEmpty() || waiting) && !callsToAction.isEmpty());
         boolean continuingAd = recentAd && (!callsToAction.isEmpty() || playableStage || waiting);
         result.adVisible = result.adEvidence || continuingAd;
+        result.waitingOrRewarded = waiting || reward;
 
         for (Node entry : result.nodes) {
             if (entry.advancesAd || entry.installAction) continue;

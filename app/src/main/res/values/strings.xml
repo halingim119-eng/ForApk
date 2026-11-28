@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">광고 닫기</string>
-    <string name="service_description">광고 화면과 닫기 동작을 찾기 위해 현재 화면의 접근성 정보를 확인합니다. 즐겨찾기와 설정은 이 기기에만 저장됩니다.</string>
+    <string name="service_description">광고 화면과 닫기 동작을 찾기 위해 현재 화면의 접근성 정보를 확인합니다. 광고의 닫기 버튼이 접근성으로 확인되지 않으면 화면의 버튼 글자를 기기에서 확인합니다. 화면 캡처는 저장하거나 전송하지 않습니다.</string>
     <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#235A48</item>
