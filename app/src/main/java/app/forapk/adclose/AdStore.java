@@ -14,6 +14,7 @@ final class AdStore {
     static final String OVERLAY = "overlay";
     static final String AUTO = "auto";
     static final String SERVICE = "service";
+    static final String LAST_MANUAL_ACTION = "last_manual_action";
     static final String RECORDS = "records";
 
     private static final int MAX_RECENT = 24;

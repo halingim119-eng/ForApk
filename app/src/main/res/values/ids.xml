@@ -1,4 +1,4 @@
 <resources>
     <item name="demo_ad_interstitial" type="id"/>
-    <item name="demo_ad_dismiss" type="id"/>
+    <item name="demo_ad_control" type="id"/>
 </resources>

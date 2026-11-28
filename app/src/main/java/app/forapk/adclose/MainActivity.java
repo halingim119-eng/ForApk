@@ -14,7 +14,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -27,10 +26,12 @@ public final class MainActivity extends Activity {
     private TextView status;
     private TextView permissionStatus;
     private TextView popupStatus;
+    private TextView lastAction;
     private LinearLayout entries;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
         if (AdStore.SERVICE.equals(key) || AdStore.OVERLAY.equals(key)) showServiceStatus();
         if (AdStore.RECORDS.equals(key)) showRecords();
+        if (AdStore.LAST_MANUAL_ACTION.equals(key)) showLastAction();
     };
 
     @Override
@@ -69,6 +70,10 @@ public final class MainActivity extends Activity {
         add(content, options, 12);
         add(content, Ui.button(this, "감지 테스트", Ui.GREEN, Ui.MINT, this::showDemo), 12);
 
+        lastAction = Ui.text(this, "", 13, Ui.GRAY, false);
+        add(content, lastAction, 7);
+        showLastAction();
+
         TextView actions = Ui.text(this, "닫기 동작", 20, Ui.INK, true);
         add(content, actions, 24);
         entries = card(Ui.WHITE);
@@ -88,6 +93,7 @@ public final class MainActivity extends Activity {
         store.prefs.registerOnSharedPreferenceChangeListener(changes);
         showServiceStatus();
         showRecords();
+        showLastAction();
     }
 
     @Override
@@ -204,6 +210,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showLastAction() {
+        String status = store.prefs.getString(AdStore.LAST_MANUAL_ACTION, "");
+        lastAction.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        lastAction.setText(status);
+    }
+
     private void showRecords() {
         entries.removeAllViews();
         for (AdStore.Record record : store.records()) {
@@ -253,25 +265,9 @@ public final class MainActivity extends Activity {
         ad.addView(body, new FrameLayout.LayoutParams(-1, -1));
 
         TextView close = Ui.button(this, "×", Ui.INK, Ui.MINT, demo::dismiss);
-        close.setId(R.id.demo_ad_dismiss);
+        close.setId(R.id.demo_ad_control);
         close.setTextSize(25);
-        close.setContentDescription("테스트 화면 접기");
-        close.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS);
-            }
-
-            @Override
-            public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == AdDetector.DISMISS) {
-                    demo.dismiss();
-                    return true;
-                }
-                return super.performAccessibilityAction(host, action, args);
-            }
-        });
+        close.setContentDescription("테스트 화면 닫기");
         FrameLayout.LayoutParams closePosition = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.TOP | Gravity.RIGHT);
         closePosition.setMargins(0, dp(12), dp(12), 0);

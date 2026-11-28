@@ -6,6 +6,8 @@ import android.app.KeyguardManager;
 import android.content.SharedPreferences;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -68,13 +70,13 @@ public final class AdService extends AccessibilityService {
         final String key;
         final String app;
         final long verifyAt;
-        final boolean touch;
+        final String manualMethod;
 
-        Pending(String key, String app, long verifyAt, boolean touch) {
+        Pending(String key, String app, long verifyAt, String manualMethod) {
             this.key = key;
             this.app = app;
             this.verifyAt = verifyAt;
-            this.touch = touch;
+            this.manualMethod = manualMethod;
         }
     }
 
@@ -164,6 +166,9 @@ public final class AdService extends AccessibilityService {
                 clearSeen();
                 if (pending != null) {
                     if (now >= pending.verifyAt) {
+                        if (pending.manualMethod != null) {
+                            report("현재 창이 바뀌어 닫힘을 확인하지 못했어요");
+                        }
                         pending = null;
                     } else {
                         enqueue(pending.verifyAt - now);
@@ -185,10 +190,14 @@ public final class AdService extends AccessibilityService {
             }
             attempted.retainAll(visible);
             if (pending != null && now >= pending.verifyAt) {
-                if (pending.app.equals(result.app) && !result.adVisible && !visible.contains(pending.key)) {
+                boolean sameApp = pending.app.equals(result.app);
+                if (sameApp && !result.adVisible) {
                     store.confirm(pending.key);
-                } else if (pending.touch && pending.app.equals(result.app) && visible.contains(pending.key)) {
-                    feedback("터치를 보냈지만 같은 광고 버튼이 아직 보여요");
+                    if (pending.manualMethod != null) report(pending.manualMethod + " · 닫힘 확인");
+                } else if (pending.manualMethod != null) {
+                    String status = sameApp && visible.contains(pending.key)
+                            ? "같은 버튼이 아직 보여요" : "닫힘을 확인하지 못했어요";
+                    report(pending.manualMethod + " · " + status);
                 }
                 pending = null;
             }
@@ -240,13 +249,13 @@ public final class AdService extends AccessibilityService {
             AdDetector.Candidate candidate = result == null ? null : choose(result, requested, false);
             if (candidate == null) {
                 if (result != null && result.adVisible && result.candidates.isEmpty()) {
-                    feedback("광고는 감지했어요. 닫기 버튼이 나타나면 다시 눌러주세요.");
+                    report("광고 감지 · 실행할 수 있는 닫기 버튼을 찾지 못했어요");
                 } else {
-                    feedback(requested == null ? "닫을 수 있는 광고가 감지되지 않았어요"
+                    report(requested == null ? "닫을 수 있는 광고가 감지되지 않았어요"
                             : "현재 화면에서 실행할 수 없는 동작이에요");
                 }
-            } else if (!perform(result, candidate, true)) {
-                feedback("닫기 동작을 실행할 수 없어요");
+            } else {
+                perform(result, candidate, true);
             }
         }
     }
@@ -267,33 +276,49 @@ public final class AdService extends AccessibilityService {
         return first;
     }
 
-    private boolean perform(AdDetector.Analysis result, AdDetector.Candidate candidate, boolean manual) {
+    private void perform(AdDetector.Analysis result, AdDetector.Candidate candidate, boolean manual) {
         attempted.add(candidate.key);
         Rect scannedBounds = new Rect();
         candidate.node.getBoundsInScreen(scannedBounds);
         if (!candidate.node.refresh() || !candidate.node.isVisibleToUser()
-                || !candidate.node.isEnabled()) return false;
-
+                || !candidate.node.isEnabled() || candidate.node.getWindowId() != result.window) {
+            if (manual) report("버튼 상태가 바뀌었어요. 팝업의 ×를 다시 눌러주세요");
+            return;
+        }
         if (manual && candidate.action == AdDetector.CLICK) {
             Rect currentBounds = new Rect();
             candidate.node.getBoundsInScreen(currentBounds);
-            if (!scannedBounds.equals(currentBounds) || candidate.node.getWindowId() != result.window
-                    || !sendTap(result.window, currentBounds, candidate.key, result.app)) return false;
-        } else {
-            if (!candidate.node.performAction(candidate.action)) return false;
-            beginVerification(candidate.key, result.app);
+            if (!scannedBounds.equals(currentBounds)) {
+                report("버튼 위치가 바뀌었어요. 팝업의 ×를 다시 눌러주세요");
+                return;
+            }
+            if (sendTap(result, candidate, currentBounds)) {
+                store.discover(result.app, candidate);
+                return;
+            }
+            sendNodeAction(result, candidate, "터치 불가 · 접근성 클릭");
+            return;
         }
-        store.discover(result.app, candidate);
-        return true;
+        sendNodeAction(result, candidate, manual ? "창 닫기 요청" : null);
     }
 
-    private boolean sendTap(int targetWindow, Rect button, String key, String app) {
+    private void sendNodeAction(AdDetector.Analysis result, AdDetector.Candidate candidate, String method) {
+        if (!candidate.node.performAction(candidate.action)) {
+            if (method != null) report(method + " · 버튼이 요청을 받지 않았어요");
+            return;
+        }
+        store.discover(result.app, candidate);
+        beginVerification(candidate.key, result.app, method);
+    }
+
+    private boolean sendTap(AdDetector.Analysis result, AdDetector.Candidate candidate, Rect button) {
         float density = getResources().getDisplayMetrics().density;
         if (button.isEmpty() || button.width() > 120 * density || button.height() > 76 * density) {
             return false;
         }
         int x = button.centerX();
         int y = button.centerY();
+        int targetWindow = result.window;
         if (x < 0 || y < 0 || !isUncovered(targetWindow, x, y)) return false;
 
         Path path = new Path();
@@ -302,14 +327,13 @@ public final class AdService extends AccessibilityService {
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 65))
                 .build();
         long now = SystemClock.uptimeMillis();
-        Pending verification = new Pending(key, app, now + 950, true);
+        Pending verification = new Pending(candidate.key, result.app, now + 950, "화면 터치");
         GestureResultCallback callback = new GestureResultCallback() {
             @Override
             public void onCancelled(GestureDescription gesture) {
                 if (pending != verification) return;
                 pending = null;
-                feedback("Android가 터치 동작을 취소했어요");
-                enqueue(0);
+                retryCancelledTap(verification, targetWindow, button);
             }
         };
         if (!dispatchGesture(tap, callback, handler)) return false;
@@ -319,11 +343,28 @@ public final class AdService extends AccessibilityService {
         return true;
     }
 
+    private void retryCancelledTap(Pending previous, int targetWindow, Rect button) {
+        boolean locked = keyguard != null && keyguard.isKeyguardLocked();
+        try (AdDetector.Analysis current = locked ? null : scanForeground()) {
+            if (current != null && current.window == targetWindow && current.app.equals(previous.app)) {
+                Rect bounds = new Rect();
+                for (AdDetector.Candidate candidate : current.candidates) {
+                    if (!candidate.key.equals(previous.key) || candidate.action != AdDetector.CLICK) continue;
+                    candidate.node.getBoundsInScreen(bounds);
+                    if (!button.equals(bounds)) continue;
+                    sendNodeAction(current, candidate, "터치 취소 · 접근성 클릭");
+                    return;
+                }
+            }
+        }
+        report("터치가 취소됐고 같은 버튼을 다시 찾지 못했어요");
+        enqueue(0);
+    }
+
     private boolean isUncovered(int targetWindow, int x, int y) {
         List<AccessibilityWindowInfo> windows = getWindows();
         try {
             AccessibilityWindowInfo target = null;
-            Rect bounds = new Rect();
             for (AccessibilityWindowInfo window : windows) {
                 if (window.getId() == targetWindow) {
                     target = window;
@@ -332,17 +373,26 @@ public final class AdService extends AccessibilityService {
             }
             if (target == null || target.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
                     || target.isInPictureInPictureMode()) return false;
-            target.getBoundsInScreen(bounds);
-            if (!bounds.contains(x, y)) return false;
+            if (!containsTouchPoint(target, x, y)) return false;
             for (AccessibilityWindowInfo window : windows) {
                 if (window.getLayer() <= target.getLayer()) continue;
-                window.getBoundsInScreen(bounds);
-                if (bounds.contains(x, y)) return false;
+                if (containsTouchPoint(window, x, y)) return false;
             }
             return true;
         } finally {
             for (AccessibilityWindowInfo window : windows) window.recycle();
         }
+    }
+
+    private boolean containsTouchPoint(AccessibilityWindowInfo window, int x, int y) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Region region = new Region();
+            window.getRegionInScreen(region);
+            return region.contains(x, y);
+        }
+        Rect bounds = new Rect();
+        window.getBoundsInScreen(bounds);
+        return bounds.contains(x, y);
     }
 
     private void observeNativeClick(AccessibilityEvent event) {
@@ -359,7 +409,7 @@ public final class AdService extends AccessibilityService {
                         && (candidate.id == null ? id == null : candidate.id.equals(id));
                 if (same) {
                     attempted.add(candidate.key);
-                    beginVerification(candidate.key, seenApp);
+                    beginVerification(candidate.key, seenApp, null);
                     return;
                 }
             }
@@ -368,9 +418,9 @@ public final class AdService extends AccessibilityService {
         }
     }
 
-    private void beginVerification(String key, String app) {
+    private void beginVerification(String key, String app, String method) {
         long now = SystemClock.uptimeMillis();
-        pending = new Pending(key, app, now + 520, false);
+        pending = new Pending(key, app, now + (method == null ? 520 : 950), method);
         nextAutomatic = now + AUTO_INTERVAL;
         enqueue(SCAN_DELAY);
     }
@@ -442,7 +492,8 @@ public final class AdService extends AccessibilityService {
         adEvidenceAt = 0;
     }
 
-    private void feedback(String message) {
+    private void report(String message) {
+        store.prefs.edit().putString(AdStore.LAST_MANUAL_ACTION, message).apply();
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 }
